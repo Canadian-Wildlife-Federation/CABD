@@ -7,7 +7,12 @@ from pathlib import Path
 from cabd_updates.config import load_config
 from cabd_updates.db.connect import connect
 from cabd_updates.ingest.validate import validate_updates_csv_basic
-from cabd_updates.publish.check import check_feature, print_check_report, write_check_csv
+from cabd_updates.publish.check import (
+    check_feature,
+    print_check_report,
+    record_check_results,
+    write_check_csv,
+)
 from cabd_updates.publish.publish import publish_data_sources, publish_feature
 from cabd_updates.reporting.report import report_feature
 from cabd_updates.staging.stage_data_sources import stage_data_sources_csv_to_table
@@ -36,7 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("--staging-table", default=None, help="Override staging table (schema.table)")
 
     # check staged updates before publishing
-    pc = sub.add_parser("check", help="Check staged updates for problems that would block publishing (read-only).")
+    pc = sub.add_parser(
+        "check",
+        help="Check staged updates for problems that would block publishing. "
+        "Writes results to the staging table; does not change processing_status.",
+    )
     pc.add_argument("--feature", required=True, choices=["dams"])
     pc.add_argument("--staging-table", default=None, help="Override staging table (schema.table)")
     pc.add_argument("--output", default=None, help="Optional CSV path to write every issue")
@@ -120,6 +129,7 @@ def main() -> None:
         if args.cmd == "check":
             cfg = load_config(args.feature)
             staging_table = args.staging_table or cfg["staging_table"]
+            record_check_results(conn, args.feature, staging_table)
             issues = check_feature(conn, args.feature, staging_table)
             print_check_report(staging_table, issues)
             if args.output:

@@ -3,11 +3,12 @@
 -- Returns one row per problem found. Used in two places so the rules only
 -- exist once:
 --   * `cabd-updates check --feature dams` (preview before publishing)
---   * cabd.publish_dam_updates (decides which ready rows to block)
+--   * cabd.publish_dam_updates (decides which ready rows to block or defer)
 --
 -- severity:
 --   block : the row will be blocked by publish until the problem is fixed
---   info  : not a problem; e.g. the row is deferred to a later publish run
+--   info  : not a problem; the row is deferred to a later publish run
+--           (issue codes 'deferred' and 'waiting_on_new_feature')
 --
 -- include_staged_sources:
 --   true  (preview) - a data source that exists only in
@@ -45,20 +46,14 @@ BEGIN
         s.longitude
       FROM %1$s s
     ),
-    issues (id, severity, issue_code, issue) AS (
-
-      -- The entry classification must be present and match the staging domain.
-      SELECT u.id, 'block', 'invalid_entry_classification',
-             'entry_classification must be one of: new feature, modify feature, delete feature'
+    -- cabd_ids that are being added by a new-feature row in this staging table
+    staged_new AS (
+      SELECT DISTINCT u.cabd_id
       FROM u
-      WHERE u.entry_classification IS NULL
-         OR u.entry_classification NOT IN (
-           'new feature',
-           'modify feature',
-           'delete feature'
-         )
-
-      UNION ALL
+      WHERE u.entry_classification = 'new feature'
+        AND u.cabd_id IS NOT NULL
+    ),
+    issues (id, severity, issue_code, issue) AS (
 
       -- Update order can't be determined without a timestamp.
       SELECT u.id, 'block', 'missing_submitted_on',
@@ -132,18 +127,36 @@ BEGIN
 
       UNION ALL
 
-      -- Modify/delete must target a dam that exists. Otherwise the update does
-      -- nothing but would still be removed from staging as if it published.
-      -- A modify for a dam that's still a staged new feature is blocked here
-      -- and picked up automatically on the run after the new dam publishes.
+      -- Modify/delete must target a dam that exists, or one being added by a
+      -- staged new-feature row (see waiting_on_new_feature below). Otherwise
+      -- the update does nothing but would still be removed from staging as if
+      -- it published.
       SELECT u.id, 'block', 'feature_not_found',
-             'cabd_id ' || coalesce(u.cabd_id::text, '(blank)') || ' not found in dams.dams'
+             'cabd_id ' || coalesce(u.cabd_id::text, '(blank)')
+               || ' not found in dams.dams or in a staged new feature'
       FROM u
       WHERE u.entry_classification IN ('modify feature', 'delete feature')
         AND (
           u.cabd_id IS NULL
-          OR NOT EXISTS (SELECT 1 FROM dams.dams d WHERE d.cabd_id = u.cabd_id)
+          OR (
+            NOT EXISTS (SELECT 1 FROM dams.dams d WHERE d.cabd_id = u.cabd_id)
+            AND NOT EXISTS (SELECT 1 FROM staged_new n WHERE n.cabd_id = u.cabd_id)
+          )
         )
+
+      UNION ALL
+
+      -- Informational: the dam is staged as a new feature but isn't in
+      -- dams.dams yet. Publish defers this row until the new feature has been
+      -- published, then applies it on a later run. If the new-feature row is
+      -- itself blocked, fix that row first.
+      SELECT u.id, 'info', 'waiting_on_new_feature',
+             'cabd_id ' || u.cabd_id::text
+               || ' is staged as a new feature; this update publishes after the new feature does.'
+      FROM u
+      WHERE u.entry_classification IN ('modify feature', 'delete feature')
+        AND NOT EXISTS (SELECT 1 FROM dams.dams d WHERE d.cabd_id = u.cabd_id)
+        AND EXISTS (SELECT 1 FROM staged_new n WHERE n.cabd_id = u.cabd_id)
 
       UNION ALL
 

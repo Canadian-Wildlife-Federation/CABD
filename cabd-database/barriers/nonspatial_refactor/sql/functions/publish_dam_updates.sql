@@ -89,6 +89,20 @@ BEGIN
       AND u.processing_status = 'ready'
   $q$, staging_table);
 
+    ---------------------------------------------------------------------------
+  -- DEFER modify/delete rows whose dam is still a staged new feature. They
+  -- become 'ready' again at the end of the run and publish on a later run,
+  -- once the new feature exists in dams.dams.
+  ---------------------------------------------------------------------------
+  EXECUTE format($q$
+    UPDATE %1$s u
+    SET processing_status = 'wait'
+    FROM cabd.check_dam_updates(%1$L::regclass, false) c
+    WHERE u.id = c.id
+      AND c.issue_code = 'waiting_on_new_feature'
+      AND u.processing_status = 'ready'
+  $q$, staging_table);
+
   -- Snapshot ready rows at start of run
   CREATE TEMP TABLE _dam_ready (id integer PRIMARY KEY) ON COMMIT DROP;
   EXECUTE format($q$

@@ -102,9 +102,11 @@ cabd-updates report --feature dams
 
 - `validate` checks the CSV file before staging (required columns and
   `entry_classification` values).
-- `check` checks the staged rows before publishing. It's read-only and uses
-  the same rules publish uses to block rows. Add `--output path\to\issues.csv`
-  to save every issue to a file. Currently available for dams only.
+- `check` runs the same rules publish uses to block rows and writes 
+  the results to the check_severity, check_codes and check_issues columns
+  of the staging table. It doesn't change processing_status. 
+  Add --output path\to\issues.csv to also save every issue to a file.
+  Currently available for dams only.
 - `--feature` accepts `dams`, `fishways` or `waterfalls`.
 - `publish` publishes the staged data sources first, then the feature updates.
 - `stage`, `stage-data-sources`, `check`, `publish` and `report` accept
@@ -173,6 +175,11 @@ A row is blocked when:
 Deferred rows aren't errors. When several ready modify/delete updates exist for
 one dam, the earliest (by `submitted_on`) publishes and the rest wait for later
 runs. `check` lists these with the `deferred` code.
+
+When a modify or delete targets a dam that's staged as a new feature, it waits
+until the new feature has published, then publishes on a later run. 
+`check` lists these with the waiting_on_new_feature code. If the new-feature row
+is blocked, fix it first.
 
 ## Maintenance
 
