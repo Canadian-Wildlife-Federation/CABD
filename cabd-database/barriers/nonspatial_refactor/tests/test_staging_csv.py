@@ -16,7 +16,9 @@ from cabd_updates.staging.stage_updates import (
     _promote_raw_rows_to_staging,
     _truncate_staging_tables,
 )
+from cabd_updates.publish.check import check_feature
 from cabd_updates.publish.publish import _derive_publish_columns
+from cabd_updates.cli import build_parser
 
 
 class BlankCsvRowTests(unittest.TestCase):
@@ -36,7 +38,7 @@ class SharePointStatusTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertFalse(has_sharepoint_status(value))
 
-    def test_data_source_csv_separates_status_and_skips_nonblank_rows(self):
+    def test_data_source_csv_retains_nonblank_status_rows(self):
         class CopyCursor:
             def __init__(self, connection):
                 self.connection = connection
@@ -71,6 +73,7 @@ class SharePointStatusTests(unittest.TestCase):
                 "source-a,active,https://example.test/a\n"
                 "source-b,on_hold,https://example.test/b\n"
                 "source-c,completed,https://example.test/c\n"
+                "source-c,,https://example.test/c-duplicate\n"
                 "source-d,,https://example.test/d\n"
                 "source-e,   ,https://example.test/e\n",
                 encoding="utf-8",
@@ -85,10 +88,14 @@ class SharePointStatusTests(unittest.TestCase):
         copied_rows = list(csv.DictReader(io.StringIO(connection.copy_csv)))
         self.assertIn('"sharepoint_status"', connection.copy_sql)
         self.assertIn('"processing_status"', connection.copy_sql)
-        self.assertEqual(result["dropped_sharepoint_status_rows"], 3)
-        self.assertEqual(len(copied_rows), 2)
-        self.assertTrue(
-            all(not row["sharepoint_status"].strip() for row in copied_rows)
+        self.assertEqual(len(copied_rows), 5)
+        self.assertEqual(
+            [row["sharepoint_status"] for row in copied_rows],
+            ["active", "on_hold", "completed", "", "   "],
+        )
+        self.assertEqual(
+            [row["name"] for row in copied_rows].count("source-c"),
+            1,
         )
         self.assertEqual(
             {row["processing_status"] for row in copied_rows},
@@ -137,6 +144,77 @@ class CsvValidationTests(unittest.TestCase):
             )
             problems = validate_updates_csv_basic(path, "dams")
         self.assertEqual(problems, [])
+
+
+class FeatureCheckDispatchTests(unittest.TestCase):
+    def test_check_function_dispatches_for_all_features(self):
+        class CheckCursor:
+            def __init__(self):
+                self.query = None
+                self.params = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchall(self):
+                return []
+
+        class CheckConnection:
+            def __init__(self):
+                self.test_cursor = CheckCursor()
+
+            def cursor(self):
+                return self.test_cursor
+
+        expected = {
+            "dams": "cabd.check_dam_updates",
+            "fishways": "cabd.check_fishway_updates",
+            "waterfalls": "cabd.check_waterfall_updates",
+        }
+        for feature, function_name in expected.items():
+            with self.subTest(feature=feature):
+                connection = CheckConnection()
+                self.assertEqual(
+                    check_feature(connection, feature, "cabd.feature_updates"),
+                    [],
+                )
+                self.assertIn(function_name, connection.test_cursor.query)
+                self.assertEqual(
+                    connection.test_cursor.params,
+                    ("cabd.feature_updates",),
+                )
+
+    def test_cli_accepts_check_for_fishways_and_waterfalls(self):
+        parser = build_parser()
+        for feature in ("fishways", "waterfalls"):
+            with self.subTest(feature=feature):
+                args = parser.parse_args(["check", "--feature", feature])
+                self.assertEqual(args.feature, feature)
+
+
+class SameCycleNewFeatureChecksTests(unittest.TestCase):
+    def test_feature_checkers_defer_updates_for_staged_new_features(self):
+        sql_dir = Path(__file__).resolve().parents[1] / "sql" / "functions"
+        for feature, table in (
+            ("fishway", "fishways.fishways"),
+            ("waterfall", "waterfalls.waterfalls"),
+        ):
+            with self.subTest(feature=feature):
+                sql = (sql_dir / f"check_{feature}_updates.sql").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("staged_new AS", sql)
+                self.assertIn("u.entry_classification = 'new feature'", sql)
+                self.assertIn("NOT EXISTS (\n              SELECT 1 FROM staged_new", sql)
+                self.assertIn("'info', 'waiting_on_new_feature'", sql)
+                self.assertIn(f"FROM {table}", sql)
 
 
 class NewFeatureDeduplicationSqlTests(unittest.TestCase):

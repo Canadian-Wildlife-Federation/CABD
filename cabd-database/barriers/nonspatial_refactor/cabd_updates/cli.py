@@ -43,10 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
     # check staged updates before publishing
     pc = sub.add_parser(
         "check",
-        help="Check staged updates for problems that would block publishing. "
+        help="Check staged updates for publish issues. "
         "Writes results to the staging table; does not change processing_status.",
     )
-    pc.add_argument("--feature", required=True, choices=["dams"])
+    pc.add_argument("--feature", required=True, choices=["dams", "fishways", "waterfalls"])
     pc.add_argument("--staging-table", default=None, help="Override staging table (schema.table)")
     pc.add_argument("--output", default=None, help="Optional CSV path to write every issue")
 
@@ -117,12 +117,6 @@ def main() -> None:
                 print(
                     f"stage-data-sources: skipped "
                     f"{result['skipped_blank_rows']} blank CSV row(s)"
-                )
-            if result["dropped_sharepoint_status_rows"]:
-                print(
-                    "stage-data-sources: skipped "
-                    f"{result['dropped_sharepoint_status_rows']} row(s) with nonblank "
-                    "SharePoint status"
                 )
             return
 

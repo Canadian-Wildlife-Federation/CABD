@@ -8,7 +8,6 @@ from pathlib import Path
 
 from cabd_updates.db.call import call_scalar
 from cabd_updates.staging.csv_utils import (
-    has_sharepoint_status,
     is_blank_csv_row,
 )
 
@@ -182,15 +181,14 @@ def stage_data_sources_csv_to_table(
         - organization_name
         - data_source_type        (renamed to data_source_category on import)
         - submitted_on
-        - status                  (renamed to sharepoint_status on import)
+        - status                  (renamed to sharepoint_status on import; does
+                                   not exclude a row from staging)
         - id (optional; if absent, IDs will be generated)
 
     Notes:
         - The original CSV 'name' column is ignored (see IGNORE_SOURCE_COLUMNS);
           the staging 'name' comes from data_source_short_name and is forced to
           lowercase.
-        - Rows with any nonblank SharePoint status are dropped in Python BEFORE
-          COPY.
         - Only columns listed in STAGING_COLUMNS (post-rename) are copied into
           the staging table; all other CSV columns are ignored.
         - De-duplication happens in Python BEFORE COPY: one row per name.
@@ -293,19 +291,12 @@ def stage_data_sources_csv_to_table(
     submitted_on_idx = (
         copy_header.index("submitted_on") if "submitted_on" in copy_header else None
     )
-    sharepoint_status_idx = (
-        copy_header.index("sharepoint_status")
-        if "sharepoint_status" in copy_header
-        else None
-    )
-
     # Track values that could not be parsed (and were not intended NULLs)
     unparsed_dates: list[tuple[int, str]] = []
     unparsed_submitted: list[tuple[int, str]] = []
-    dropped_sharepoint_status_count = 0
     skipped_blank_rows = 0
 
-    # ---- Pass 1: read + clean rows (drop by status, parse dates) ----
+    # ---- Pass 1: read + clean rows (parse dates) ----------------------------
     cleaned_rows: list[tuple[int, list[str]]] = []
     with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(f)
@@ -316,12 +307,6 @@ def stage_data_sources_csv_to_table(
                 continue
             # keep only the desired columns, using ORIGINAL CSV positions
             row = [row[i] if i < len(row) else "" for i in keep_indices]
-
-            # Drop rows with a terminal/hold SharePoint status before processing.
-            if sharepoint_status_idx is not None and sharepoint_status_idx < len(row):
-                if has_sharepoint_status(row[sharepoint_status_idx]):
-                    dropped_sharepoint_status_count += 1
-                    continue
 
             if version_date_idx is not None and version_date_idx < len(row):
                 original = row[version_date_idx]
@@ -449,13 +434,7 @@ def stage_data_sources_csv_to_table(
         "SELECT COUNT(*) FROM " + staging_table,
     )
 
-    # Report drops / unparsed values to the console
-    if dropped_sharepoint_status_count:
-        print(
-            f"{csv_path}: dropped {dropped_sharepoint_status_count} row(s) with "
-            f"nonblank SharePoint status before COPY"
-        )
-
+    # Report duplicates / unparsed values to the console
     already_existing_count = int(already_existing_names or 0)
     if already_existing_count:
         print(
@@ -482,7 +461,6 @@ def stage_data_sources_csv_to_table(
     return {
         "staging_table": staging_table,
         "row_count": int(row_count or 0),
-        "dropped_sharepoint_status_rows": dropped_sharepoint_status_count,
         "skipped_blank_rows": skipped_blank_rows,
         "already_existing_removed": already_existing_count,
         "unparsed_version_dates": unparsed_dates,

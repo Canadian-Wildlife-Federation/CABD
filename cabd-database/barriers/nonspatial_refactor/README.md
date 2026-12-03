@@ -61,8 +61,10 @@ either. Back up the staging tables first.
 
 1. Run `sql/migrations/separate_update_status_columns.sql`.
 2. Apply the relevant files in `sql/constraints/`.
-3. Apply the functions in `sql/functions/`. Apply `check_dam_updates.sql`
-   before `publish_dam_updates.sql`, because publish calls the check function.
+3. Apply the functions in `sql/functions/`, including the `check_*_updates.sql`
+   functions before using the `check` command. The dam publisher also consumes
+   `check_dam_updates`; fishway and waterfall publisher integration is still
+   pending.
 
 The migration can safely be run more than once and runs as a single
 transaction. Review its output for notices or errors. It does the following:
@@ -73,7 +75,10 @@ transaction. Review its output for notices or errors. It does the following:
 - **Data-source updates:** treats legacy `update_status` values as
   `sharepoint_status`. The exception is a legacy `blocked` value with a
   nonblank `blocked_reason`, which is restored as `processing_status = 'blocked'`.
-- Deletes rows with a nonblank `sharepoint_status`, since the importers skip them.
+- Deletes existing staged rows with a nonblank `sharepoint_status` during this
+  migration. Feature-update imports continue to skip nonblank statuses;
+  data-source imports now retain them and filter only sources already in
+  `cabd.data_source`.
 - Drops the old `status` / `update_status` columns.
 
 ## Daily use
@@ -96,17 +101,20 @@ cabd-updates validate --feature dams --updates path\to\updates.csv
 cabd-updates stage --feature dams --updates path\to\updates.csv
 cabd-updates stage-data-sources --sources path\to\data_sources.csv
 cabd-updates check --feature dams
+cabd-updates check --feature fishways
+cabd-updates check --feature waterfalls
 cabd-updates publish --feature dams
 cabd-updates report --feature dams
 ```
 
 - `validate` checks the CSV file before staging (required columns and
   `entry_classification` values).
-- `check` runs the same rules publish uses to block rows and writes 
-  the results to the check_severity, check_codes and check_issues columns
-  of the staging table. It doesn't change processing_status. 
-  Add --output path\to\issues.csv to also save every issue to a file.
-  Currently available for dams only.
+- `check` reports problems in staged rows and writes results to the
+  `check_severity`, `check_codes` and `check_issues` columns of the staging
+  table. It doesn't change `processing_status`. Add
+  `--output path\to\issues.csv` to also save every issue to a file.
+  Available for dams, fishways and waterfalls. Only the dam publisher
+  currently uses the check function to block rows.
 - `--feature` accepts `dams`, `fishways` or `waterfalls`.
 - `publish` publishes the staged data sources first, then the feature updates.
 - `stage`, `stage-data-sources`, `check`, `publish` and `report` accept
@@ -127,9 +135,10 @@ cabd-updates report --feature dams
 - `processing_status` holds the CABD workflow state: `needs review`, `ready`,
   `wait`, `blocked`, and `done` (data-source updates only). Staging sets it.
 
-Rows with any nonblank `sharepoint_status` are skipped and counted, because
-SharePoint values aren't controlled or validated. Blank and whitespace-only
-values are processed.
+Feature-update rows with any nonblank `sharepoint_status` are skipped and
+counted. Data-source rows are staged regardless of SharePoint status, since
+status values may be stale; data sources already present in `cabd.data_source`
+are removed, and remaining duplicates are reduced to one row per name.
 
 ### Staging
 

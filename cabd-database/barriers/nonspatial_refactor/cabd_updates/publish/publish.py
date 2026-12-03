@@ -3,7 +3,6 @@ from __future__ import annotations
 from cabd_updates.config import load_config
 from cabd_updates.db.call import call_scalar
 
-
 # ---------------------------------------------------------------------------
 # Column derivation (single source of truth = feature YAML column_types)
 # ---------------------------------------------------------------------------
@@ -74,7 +73,7 @@ def _derive_publish_columns(
     ds_columns:   attr_columns MINUS the no-provenance columns (use_analysis).
     """
     attr_columns: list[str] = []
-    for col in column_types.keys():
+    for col in column_types:
         cl = col.lower()
         if cl in _EXCLUDED_COLUMNS:
             continue

@@ -4,11 +4,13 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-# Read-only SQL check function per feature. The same function is called by the
-# feature's publish function to decide which rows to block, so the preview and
-# publish always apply the same rules.
+# Read-only SQL check function per feature. The dam publisher currently uses
+# its check function to block rows; fishway and waterfall publisher integration
+# remains a follow-up.
 _CHECK_FUNCTIONS = {
     "dams": "cabd.check_dam_updates",
+    "fishways": "cabd.check_fishway_updates",
+    "waterfalls": "cabd.check_waterfall_updates",
 }
 
 _COLUMNS = (
@@ -41,7 +43,7 @@ def _check_function(feature: str) -> str:
 def check_feature(conn, feature: str, staging_table: str) -> list[dict]:
     """
     Run the feature's check function against its staging table and return one
-    dict per issue. Read-only.
+    dict per issue. This helper itself is read-only.
 
     Data sources that are staged but not yet published count as available,
     because publish inserts them before publishing features.
