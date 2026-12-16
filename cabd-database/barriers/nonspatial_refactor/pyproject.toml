@@ -1,11 +1,13 @@
 [project]
 name = "cabd-updates"
-version = "0.0.0"
-description = "CABD nonspatial updates refactor scaffold"
+version = "1.0.0"
+description = "CABD nonspatial updates"
 requires-python = ">=3.10"
 dependencies = [
   "psycopg2-binary>=2.9.9",
   "PyYAML>=6.0.1",
+  "geopandas",
+  "pyproj"
 ]
 
 [project.scripts]
