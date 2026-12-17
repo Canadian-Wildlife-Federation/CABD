@@ -24,6 +24,14 @@ BEGIN
   EXECUTE format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS data_source uuid', staging_table);
   EXECUTE format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS blocked_reason text', staging_table);
   EXECUTE format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS blocked_at timestamptz', staging_table);
+  EXECUTE format('ALTER TABLE %s ADD COLUMN IF NOT EXISTS blocked_check text', staging_table);
+
+  -- Retry only blocks created by the shared check gate on previous runs.
+  EXECUTE format($q$
+    UPDATE %s SET processing_status='ready', blocked_reason=NULL,
+                  blocked_at=NULL, blocked_check=NULL
+    WHERE processing_status='blocked' AND blocked_check IS NOT NULL
+  $q$, staging_table);
 
   -- Normalize submission timestamps before checking for ordered conflicts.
   BEGIN
@@ -115,6 +123,48 @@ BEGIN
       )
   $q$, staging_table);
 
+  -- Apply read-only waterfall checks as a safety gate before publishing.
+  -- In particular, prevent new-feature conflicts and missing target IDs from
+  -- being silently treated as successful publications.
+  EXECUTE format($q$
+    UPDATE %1$s u
+    SET processing_status = 'blocked',
+        blocked_reason = c.issues,
+        blocked_check = c.codes,
+        blocked_at = now()
+    FROM (
+      SELECT id, string_agg(issue, '; ' ORDER BY issue_code) AS issues,
+             string_agg(issue_code, ',' ORDER BY issue_code) AS codes
+      FROM cabd.check_waterfall_updates(%1$L::regclass, false)
+      WHERE severity = 'block'
+      GROUP BY id
+    ) c
+    WHERE u.id = c.id AND u.processing_status = 'ready'
+  $q$, staging_table);
+
+  -- A staged new waterfall must publish before subsequent modifications.
+  EXECUTE format($q$
+    UPDATE %1$s u SET processing_status='wait'
+    WHERE u.processing_status='ready'
+      AND EXISTS (
+        SELECT 1 FROM cabd.check_waterfall_updates(%1$L::regclass, false) c
+        WHERE c.id=u.id AND c.issue_code='waiting_on_new_feature'
+      )
+  $q$, staging_table);
+
+  -- Publish one modify/delete action per feature in submission order.
+  EXECUTE format($q$
+    WITH ranked AS (
+      SELECT id, row_number() OVER (
+        PARTITION BY cabd_id ORDER BY submitted_on ASC NULLS LAST, id ASC
+      ) AS rn
+      FROM %s WHERE processing_status='ready'
+        AND entry_classification IN ('modify feature','delete feature')
+    )
+    UPDATE %s u SET processing_status='wait'
+    FROM ranked r WHERE r.id=u.id AND r.rn>1
+  $q$, staging_table, staging_table);
+
   -- Snapshot "ready" rows at start of run
   CREATE TEMP TABLE _wf_ready (id integer PRIMARY KEY) ON COMMIT DROP;
   EXECUTE format($q$
@@ -125,6 +175,8 @@ BEGIN
   $q$, staging_table);
 
   IF NOT EXISTS (SELECT 1 FROM _wf_ready) THEN
+    EXECUTE format('UPDATE %s SET processing_status = ''ready'' WHERE processing_status = ''wait''', staging_table);
+    PERFORM cabd.finalize_waterfall_attributes();
     RETURN 0;
   END IF;
 
@@ -134,7 +186,7 @@ BEGIN
     SET data_source = ds.id
     FROM cabd.data_source ds
     WHERE u.id IN (SELECT id FROM _wf_ready)
-      AND ds.name = u.data_source_short_name
+      AND lower(ds.name) = lower(btrim(u.data_source_short_name))
   $q$, staging_table);
 
   -- BLOCK rows that have a missing referenced data source
@@ -162,6 +214,8 @@ BEGIN
 
   -- If nothing publishable, do nothing (keep unresolved rows in staging)
   IF NOT EXISTS (SELECT 1 FROM _wf_publishable) THEN
+    EXECUTE format('UPDATE %s SET processing_status = ''ready'' WHERE processing_status = ''wait''', staging_table);
+    PERFORM cabd.finalize_waterfall_attributes();
     RETURN 0;
   END IF;
 
@@ -239,6 +293,38 @@ BEGIN
   $q$, staging_table);
 
   ---------------------------------------------------------------------------
+  -- ATTRIBUTE PROVENANCE: compare against live values BEFORE overwriting them.
+  ---------------------------------------------------------------------------
+  EXECUTE format($q$
+    UPDATE waterfalls.waterfalls_attribute_source a
+    SET
+      fall_name_en_ds = CASE WHEN u.fall_name_en IS NOT NULL AND u.fall_name_en IS DISTINCT FROM w.fall_name_en
+        THEN u.data_source ELSE a.fall_name_en_ds END,
+      fall_name_fr_ds = CASE WHEN u.fall_name_fr IS NOT NULL AND u.fall_name_fr IS DISTINCT FROM w.fall_name_fr
+        THEN u.data_source ELSE a.fall_name_fr_ds END,
+      fall_name_2_en_ds = CASE WHEN u.fall_name_2_en IS NOT NULL AND u.fall_name_2_en IS DISTINCT FROM w.fall_name_2_en
+        THEN u.data_source ELSE a.fall_name_2_en_ds END,
+      waterbody_name_en_ds = CASE WHEN u.waterbody_name_en IS NOT NULL AND u.waterbody_name_en IS DISTINCT FROM w.waterbody_name_en
+        THEN u.data_source ELSE a.waterbody_name_en_ds END,
+      waterbody_name_fr_ds = CASE WHEN u.waterbody_name_fr IS NOT NULL AND u.waterbody_name_fr IS DISTINCT FROM w.waterbody_name_fr
+        THEN u.data_source ELSE a.waterbody_name_fr_ds END,
+      fall_height_m_ds = CASE WHEN u.fall_height_m IS NOT NULL AND u.fall_height_m IS DISTINCT FROM w.fall_height_m
+        THEN u.data_source ELSE a.fall_height_m_ds END,
+      comments_ds = CASE WHEN u.comments IS NOT NULL AND u.comments IS DISTINCT FROM w.comments
+        THEN u.data_source ELSE a.comments_ds END,
+      passability_status_code_ds = CASE WHEN u.passability_status_code IS NOT NULL AND u.passability_status_code IS DISTINCT FROM w.passability_status_code
+        THEN u.data_source ELSE a.passability_status_code_ds END,
+      waterfall_type_code_ds = CASE WHEN u.waterfall_type_code IS NOT NULL AND u.waterfall_type_code IS DISTINCT FROM w.waterfall_type_code
+        THEN u.data_source ELSE a.waterfall_type_code_ds END,
+      passability_status_note_ds = CASE WHEN u.passability_status_note IS NOT NULL AND u.passability_status_note IS DISTINCT FROM w.passability_status_note
+        THEN u.data_source ELSE a.passability_status_note_ds END
+    FROM waterfalls.waterfalls w, %s u
+    WHERE a.cabd_id = w.cabd_id AND a.cabd_id = u.cabd_id
+      AND u.id IN (SELECT id FROM _wf_publishable)
+      AND u.entry_classification IN ('new feature','modify feature')
+  $q$, staging_table);
+
+  ---------------------------------------------------------------------------
   -- MODIFY FEATURES: MOVE GEOMETRY IF PROVIDED (publishable only)
   ---------------------------------------------------------------------------
   EXECUTE format($q$
@@ -255,6 +341,40 @@ BEGIN
   $q$, staging_table);
 
   ---------------------------------------------------------------------------
+  -- LIVE ATTRIBUTES: new and modify, non-NULL changed values only.
+  ---------------------------------------------------------------------------
+  EXECUTE format($q$
+    UPDATE waterfalls.waterfalls w
+    SET
+      fall_name_en = CASE WHEN u.fall_name_en IS NOT NULL AND u.fall_name_en IS DISTINCT FROM w.fall_name_en
+        THEN u.fall_name_en ELSE w.fall_name_en END,
+      fall_name_fr = CASE WHEN u.fall_name_fr IS NOT NULL AND u.fall_name_fr IS DISTINCT FROM w.fall_name_fr
+        THEN u.fall_name_fr ELSE w.fall_name_fr END,
+      fall_name_2_en = CASE WHEN u.fall_name_2_en IS NOT NULL AND u.fall_name_2_en IS DISTINCT FROM w.fall_name_2_en
+        THEN u.fall_name_2_en ELSE w.fall_name_2_en END,
+      waterbody_name_en = CASE WHEN u.waterbody_name_en IS NOT NULL AND u.waterbody_name_en IS DISTINCT FROM w.waterbody_name_en
+        THEN u.waterbody_name_en ELSE w.waterbody_name_en END,
+      waterbody_name_fr = CASE WHEN u.waterbody_name_fr IS NOT NULL AND u.waterbody_name_fr IS DISTINCT FROM w.waterbody_name_fr
+        THEN u.waterbody_name_fr ELSE w.waterbody_name_fr END,
+      fall_height_m = CASE WHEN u.fall_height_m IS NOT NULL AND u.fall_height_m IS DISTINCT FROM w.fall_height_m
+        THEN u.fall_height_m ELSE w.fall_height_m END,
+      comments = CASE WHEN u.comments IS NOT NULL AND u.comments IS DISTINCT FROM w.comments
+        THEN u.comments ELSE w.comments END,
+      passability_status_code = CASE WHEN u.passability_status_code IS NOT NULL AND u.passability_status_code IS DISTINCT FROM w.passability_status_code
+        THEN u.passability_status_code ELSE w.passability_status_code END,
+      waterfall_type_code = CASE WHEN u.waterfall_type_code IS NOT NULL AND u.waterfall_type_code IS DISTINCT FROM w.waterfall_type_code
+        THEN u.waterfall_type_code ELSE w.waterfall_type_code END,
+      passability_status_note = CASE WHEN u.passability_status_note IS NOT NULL AND u.passability_status_note IS DISTINCT FROM w.passability_status_note
+        THEN u.passability_status_note ELSE w.passability_status_note END,
+      use_analysis = CASE WHEN u.use_analysis IS NOT NULL AND u.use_analysis IS DISTINCT FROM w.use_analysis
+        THEN u.use_analysis ELSE w.use_analysis END
+    FROM %s u
+    WHERE w.cabd_id = u.cabd_id
+      AND u.id IN (SELECT id FROM _wf_publishable)
+      AND u.entry_classification IN ('new feature','modify feature')
+  $q$, staging_table);
+
+  ---------------------------------------------------------------------------
   -- Delete ONLY successfully published rows from staging (publishable only)
   -- Leave rows missing data_source in staging for later reprocessing.
   ---------------------------------------------------------------------------
@@ -265,6 +385,9 @@ BEGIN
   $q$, staging_table);
 
   GET DIAGNOSTICS deleted_from_staging = ROW_COUNT;
+  EXECUTE format('UPDATE %s SET processing_status = ''ready'' WHERE processing_status = ''wait''', staging_table);
+  -- Finalize all live waterfalls in this same transaction.
+  PERFORM cabd.finalize_waterfall_attributes();
   RETURN deleted_from_staging;
 END;
 $$;

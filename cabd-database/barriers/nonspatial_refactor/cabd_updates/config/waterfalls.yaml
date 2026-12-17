@@ -21,6 +21,9 @@ column_types:
   submitted_on: timestamp with time zone
   passability_status_code: smallint
   waterfall_type_code: smallint
+  fall_name_2_en: varchar
+  fall_name_2_fr: varchar
+  passability_status_note: text
 
 # Human-readable coded values are matched against name_en in each code table,
 # then replaced with the numeric code

@@ -46,6 +46,14 @@ BEGIN
         AND u.cabd_id IS NOT NULL
     ),
     issues (id, severity, issue_code, issue) AS (
+      SELECT u.id, 'block', 'duplicate_new_cabd_id',
+             'Multiple new-feature rows have the same cabd_id; review before publishing.'
+      FROM u
+      WHERE u.entry_classification='new feature' AND u.cabd_id IS NOT NULL
+        AND (SELECT count(*) FROM u n WHERE n.cabd_id=u.cabd_id
+             AND n.entry_classification='new feature') > 1
+      UNION ALL
+
 
       SELECT u.id, 'block', 'invalid_entry_classification',
              'entry_classification must be one of: new feature, modify feature, delete feature'

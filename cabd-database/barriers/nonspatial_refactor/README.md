@@ -59,27 +59,10 @@ interpreter. New VS Code terminals will then activate the venv automatically.
 Apply these to **both dev and production** before running the CLI against
 either. Back up the staging tables first.
 
-1. Run `sql/migrations/separate_update_status_columns.sql`.
-2. Apply the relevant files in `sql/constraints/`.
+1. Run the migrations in `sql/migrations/`
+2. Apply the relevant constraints in `sql/constraints/`.
 3. Apply the functions in `sql/functions/`, including the `check_*_updates.sql`
-   functions before using the `check` command. The dam publisher also consumes
-   `check_dam_updates`; fishway and waterfall publisher integration is still
-   pending.
-
-The migration can safely be run more than once and runs as a single
-transaction. Review its output for notices or errors. It does the following:
-
-- Creates the `sharepoint_status` and `processing_status` columns.
-- **Feature updates:** moves known workflow values to `processing_status` and
-  keeps any other legacy values as `sharepoint_status`.
-- **Data-source updates:** treats legacy `update_status` values as
-  `sharepoint_status`. The exception is a legacy `blocked` value with a
-  nonblank `blocked_reason`, which is restored as `processing_status = 'blocked'`.
-- Deletes existing staged rows with a nonblank `sharepoint_status` during this
-  migration. Feature-update imports continue to skip nonblank statuses;
-  data-source imports now retain them and filter only sources already in
-  `cabd.data_source`.
-- Drops the old `status` / `update_status` columns.
+   functions before using the `check` command.
 
 ## Daily use
 
@@ -113,8 +96,8 @@ cabd-updates report --feature dams
   `check_severity`, `check_codes` and `check_issues` columns of the staging
   table. It doesn't change `processing_status`. Add
   `--output path\to\issues.csv` to also save every issue to a file.
-  Available for dams, fishways and waterfalls. Only the dam publisher
-  currently uses the check function to block rows.
+  Available for dams, fishways and waterfalls. The dam and waterfall publishers
+  use their check functions to block rows.
 - `--feature` accepts `dams`, `fishways` or `waterfalls`.
 - `publish` publishes the staged data sources first, then the feature updates.
 - `stage`, `stage-data-sources`, `check`, `publish` and `report` accept
