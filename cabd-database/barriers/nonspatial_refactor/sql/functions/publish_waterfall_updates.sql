@@ -8,8 +8,8 @@
 --   - Has integer PK column named "id" (as per your current cabd.waterfall_updates loader)
 --   - Has cabd_id (uuid), entry_classification, processing_status, latitude/longitude, data_source_short_name, etc.
 --
--- NOTE: This is a "minimal mapping" publish (geometry + source tables + deletes).
---       Extend it with attribute/provenance mapping as you port over logic from map_waterfall_updates.py.
+-- Includes waterfall attributes, provenance and finalization.
+-- Processes one round of updates per call.
 
 DROP FUNCTION IF EXISTS cabd.publish_waterfall_updates(regclass);
 
@@ -304,6 +304,14 @@ BEGIN
         THEN u.data_source ELSE a.fall_name_fr_ds END,
       fall_name_2_en_ds = CASE WHEN u.fall_name_2_en IS NOT NULL AND u.fall_name_2_en IS DISTINCT FROM w.fall_name_2_en
         THEN u.data_source ELSE a.fall_name_2_en_ds END,
+      fall_name_2_fr_ds = CASE WHEN u.fall_name_2_fr IS NOT NULL AND u.fall_name_2_fr IS DISTINCT FROM w.fall_name_2_fr
+        THEN u.data_source ELSE a.fall_name_2_fr_ds END,
+      original_point_ds = CASE
+        WHEN u.latitude IS NOT NULL AND u.longitude IS NOT NULL
+         AND (u.entry_classification = 'new feature'
+              OR ST_SetSRID(ST_MakePoint(u.longitude::float, u.latitude::float), 4617)
+                 IS DISTINCT FROM w.original_point)
+        THEN u.data_source ELSE a.original_point_ds END,
       waterbody_name_en_ds = CASE WHEN u.waterbody_name_en IS NOT NULL AND u.waterbody_name_en IS DISTINCT FROM w.waterbody_name_en
         THEN u.data_source ELSE a.waterbody_name_en_ds END,
       waterbody_name_fr_ds = CASE WHEN u.waterbody_name_fr IS NOT NULL AND u.waterbody_name_fr IS DISTINCT FROM w.waterbody_name_fr
@@ -352,6 +360,8 @@ BEGIN
         THEN u.fall_name_fr ELSE w.fall_name_fr END,
       fall_name_2_en = CASE WHEN u.fall_name_2_en IS NOT NULL AND u.fall_name_2_en IS DISTINCT FROM w.fall_name_2_en
         THEN u.fall_name_2_en ELSE w.fall_name_2_en END,
+      fall_name_2_fr = CASE WHEN u.fall_name_2_fr IS NOT NULL AND u.fall_name_2_fr IS DISTINCT FROM w.fall_name_2_fr
+        THEN u.fall_name_2_fr ELSE w.fall_name_2_fr END,
       waterbody_name_en = CASE WHEN u.waterbody_name_en IS NOT NULL AND u.waterbody_name_en IS DISTINCT FROM w.waterbody_name_en
         THEN u.waterbody_name_en ELSE w.waterbody_name_en END,
       waterbody_name_fr = CASE WHEN u.waterbody_name_fr IS NOT NULL AND u.waterbody_name_fr IS DISTINCT FROM w.waterbody_name_fr

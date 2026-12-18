@@ -3,6 +3,12 @@ ALTER TABLE waterfalls.waterfalls ADD COLUMN IF NOT EXISTS passability_status_no
 COMMENT ON COLUMN waterfalls.waterfalls.passability_status_note IS 'Unstructured notes to provide context for the assigned passability status code (e.g., species restrictions).';
 ALTER TABLE cabd.waterfall_updates ADD COLUMN IF NOT EXISTS passability_status_note text;
 ALTER TABLE waterfalls.waterfalls_attribute_source ADD COLUMN IF NOT EXISTS passability_status_note_ds uuid;
+
+ALTER TABLE cabd.waterfall_updates
+  ADD COLUMN IF NOT EXISTS fall_name_2_en varchar(512),
+  ADD COLUMN IF NOT EXISTS fall_name_2_fr varchar(512),
+  ADD COLUMN IF NOT EXISTS passability_status_note text;
+
 DO $block$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='waterfalls.waterfalls_attribute_source'::regclass AND conname='waterfalls_attribute_source_passability_status_note_ds_fkey') THEN
