@@ -66,7 +66,8 @@ def load_column_types(path):
     missing = needed - set(types)
     if missing:
         raise ValueError(f"Add these fields to waterfall staging table and YAML column_types first: {sorted(missing)}")
-    return list(types)
+    # Staging assigns processing_status; do not supply it in the CSV.
+    return [column for column in types if column != "processing_status"]
 
 
 def fetch_live(conn, ids):
@@ -183,13 +184,28 @@ def main():
         inferred_note = NOTE if wcrp is True and not height else ""
         decision = decisions.get(key, {})
         approved = truth(decision.get("approve_record")) is True
-        move = truth(decision.get("approve_move"))
-        if existing and dist_original is not None and dist_original > args.no_move_m and move is None:
-            problems.append("movement_decision_required")
+        # Move_point is the source technician's explicit 0/1 movement decision.
+        # A decision in --decisions can override it after review.
+        source_move_raw = text(src.get("Move_point"))
+        source_move = truth(src.get("Move_point"))
+        if source_move_raw and source_move is None:
+            problems.append("invalid_Move_point")
+        reviewed_move_raw = text(decision.get("approve_move"))
+        reviewed_move = truth(decision.get("approve_move"))
+        if reviewed_move_raw and reviewed_move is None:
+            problems.append("invalid_approve_move")
+        move = reviewed_move if reviewed_move is not None else source_move
         if existing and dist_original is None:
             problems.append("current_location_review_required")
-        if existing and dist_original is not None and dist_original <= args.no_move_m:
-            move = False  # no-move safety rule, regardless of decision
+        if existing and dist_original is not None:
+            if dist_original <= args.no_move_m:
+                # A source request to move a very short distance needs review;
+                # never silently relocate within the no-move threshold.
+                if move is True:
+                    problems.append("move_requested_within_no_move_threshold")
+                move = False
+            elif move is None:
+                problems.append("movement_decision_required")
         # For existing records, keep current coordinates unless movement is approved.
         output_lon, output_lat = lon, lat
         if existing and move is not True and current[0] is not None and current[1] is not None:
@@ -198,9 +214,10 @@ def main():
         # They must be corrected at source before the row can be staged.
         blocking = [x for x in problems if x != "movement_decision_required"]
         eligible = not blocking and ("movement_decision_required" not in problems or move is not None)
-        # Records needing movement review are never staged without an explicit decision.
+        # An explicit no-move decision allows valid attribute updates without
+        # record approval. Proposed moves still require approve_record.
         if existing and dist_original is not None and dist_original > args.no_move_m:
-            eligible = eligible and approved
+            eligible = eligible and (move is False or approved)
         if not cid:
             eligible = False
         if not text(args.source_name):
@@ -241,6 +258,8 @@ def main():
             "use_analysis": text(src.get("use_analysis")),
             "approve_record": text(decision.get("approve_record")),
             "approve_move": text(decision.get("approve_move")),
+            "source_Move_point": source_move_raw,
+            "effective_move": "true" if move is True else "false" if move is False else "",
             "issues": "; ".join(problems),
             "included_in_staging_csv": "yes" if eligible else "no",
         }
