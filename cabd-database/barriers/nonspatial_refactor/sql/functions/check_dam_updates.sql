@@ -171,6 +171,15 @@ BEGIN
 
       UNION ALL
 
+      -- Reject duplicate new-feature UUIDs before the INSERT can conflict.
+      SELECT u.id, 'block', 'duplicate_new_feature_id',
+             'Multiple new-feature rows share this cabd_id.'
+      FROM u
+      WHERE u.entry_classification = 'new feature'
+        AND u.cabd_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM u o WHERE o.cabd_id = u.cabd_id
+                    AND o.id <> u.id AND o.entry_classification = 'new feature')
+      UNION ALL
       -- A new feature can't be inserted without a location.
       SELECT u.id, 'block', 'new_feature_missing_coordinates',
              'new feature requires latitude and longitude'
@@ -187,7 +196,7 @@ BEGIN
       FROM (
         SELECT
           u.id,
-          row_number() OVER (PARTITION BY u.cabd_id ORDER BY u.submitted_on ASC) AS rn
+          row_number() OVER (PARTITION BY u.cabd_id ORDER BY u.submitted_on ASC, u.id ASC) AS rn
         FROM u
         WHERE u.processing_status = 'ready'
           AND u.entry_classification IN ('modify feature', 'delete feature')

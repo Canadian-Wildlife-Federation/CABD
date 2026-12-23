@@ -5,7 +5,7 @@
 -- Column-driven publish: the mapped attribute list (attr_columns) and the
 -- provenance list (ds_columns) are derived from the dams YAML column_types in
 -- Python and passed in as text[]. The function assembles the dynamic
--- attribute UPDATE and the dams_attribute_source (_dsid) provenance UPDATE from
+-- attribute UPDATE and the dams_attribute_source (_dsid  ) provenance UPDATE from
 -- those arrays.
 --
 --   attr_columns : all publishable attribute columns (INCLUDES use_analysis)
@@ -14,6 +14,7 @@
 -- Blocking rules live in cabd.check_dam_updates (shared with the
 -- `cabd-updates check` command). Apply that function before this one.
 --
+-- Calls cabd.finalize_dam_attributes() on every invocation, including empty batches.
 -- Deletes ONLY successfully published rows from staging.
 -- Keeps blocked rows in staging; their blocks are recomputed on every run.
 
@@ -113,6 +114,7 @@ BEGIN
   $q$, staging_table);
 
   IF NOT EXISTS (SELECT 1 FROM _dam_ready) THEN
+    PERFORM cabd.finalize_dam_attributes();
     RETURN 0;
   END IF;
 
@@ -135,7 +137,7 @@ BEGIN
   EXECUTE format($q$
     WITH cte AS (
       SELECT id,
-             row_number() OVER (PARTITION BY cabd_id ORDER BY submitted_on ASC) AS rn
+             row_number() OVER (PARTITION BY cabd_id ORDER BY submitted_on ASC, id ASC) AS rn
       FROM %s
       WHERE processing_status = 'ready'
         AND entry_classification IN ('modify feature', 'delete feature')
@@ -166,6 +168,7 @@ BEGIN
     EXECUTE format($q$
       UPDATE %s SET processing_status = 'ready' WHERE processing_status = 'wait'
     $q$, staging_table);
+    PERFORM cabd.finalize_dam_attributes();
     RETURN 0;
   END IF;
 
@@ -252,6 +255,26 @@ BEGIN
     WHERE u.entry_classification IN ('new feature', 'modify feature')
       AND u.data_source IS NOT NULL
     ON CONFLICT DO NOTHING
+  $q$, staging_table);
+
+  ---------------------------------------------------------------------------
+  -- GEOMETRY PROVENANCE: compare against old live geometry BEFORE movement.
+  -- New features have been inserted geometry-only, so always source their point.
+  -- Existing points retain provenance when coordinates are unchanged.
+  ---------------------------------------------------------------------------
+  EXECUTE format($q$
+    UPDATE dams.dams_attribute_source s
+    SET original_point_dsid = u.data_source
+    FROM %s u
+    JOIN _dam_publishable p ON p.id = u.id
+    JOIN dams.dams d ON d.cabd_id = u.cabd_id
+    WHERE s.cabd_id = u.cabd_id
+      AND u.entry_classification IN ('new feature', 'modify feature')
+      AND u.latitude IS NOT NULL AND u.longitude IS NOT NULL
+      AND u.data_source IS NOT NULL
+      AND (u.entry_classification = 'new feature'
+           OR d.original_point IS DISTINCT FROM
+              ST_SetSRID(ST_MakePoint(u.longitude::float, u.latitude::float), 4617))
   $q$, staging_table);
 
   ---------------------------------------------------------------------------
@@ -348,6 +371,7 @@ BEGIN
     UPDATE %s SET processing_status = 'ready' WHERE processing_status = 'wait'
   $q$, staging_table);
 
+  PERFORM cabd.finalize_dam_attributes();
   RETURN deleted_from_staging;
 END;
 $$;

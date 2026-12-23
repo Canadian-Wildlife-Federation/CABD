@@ -1,7 +1,7 @@
 -- Read-only checks for staged fishway updates.
 --
 -- Returns one row per problem found. Used by `cabd-updates check --feature
--- fishways`. Publish integration is a separate follow-up.
+-- fishways`. The publisher also uses these rules to block unsafe rows.
 --
 -- include_staged_sources:
 --   true  (preview) - data sources staged in cabd.data_source_updates count
@@ -180,6 +180,22 @@ BEGIN
 
       UNION ALL
 
+        SELECT u.id, 'block', 'duplicate_new_feature_id',
+               'Multiple new-feature rows share the same cabd_id.'
+        FROM u
+        WHERE u.entry_classification = 'new feature' AND u.cabd_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM u o WHERE o.cabd_id = u.cabd_id
+                      AND o.id <> u.id AND o.entry_classification = 'new feature')
+        UNION ALL
+        SELECT r.id, 'info', 'deferred',
+               'An earlier modify/delete for this feature publishes first.'
+        FROM (
+          SELECT u.id, row_number() OVER
+            (PARTITION BY u.cabd_id ORDER BY u.submitted_on, u.id) rn
+          FROM u WHERE u.processing_status = 'ready'
+            AND u.entry_classification IN ('modify feature','delete feature')
+        ) r WHERE r.rn > 1
+        UNION ALL
       SELECT u.id, 'block', 'new_feature_missing_coordinates',
              'new feature requires latitude and longitude'
       FROM u

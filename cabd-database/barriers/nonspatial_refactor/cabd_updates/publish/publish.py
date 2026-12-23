@@ -101,14 +101,42 @@ def publish_feature(conn, feature: str, staging_table: str) -> None:
         column_types = cfg.get("column_types") or {}
         live_columns = _get_live_columns(conn, _LIVE_TABLE["dams"])
         attr_columns, ds_columns = _derive_publish_columns(column_types, live_columns)
+        source_columns = _get_live_columns(conn, "dams.dams_attribute_source")
+        missing = [c + "_dsid" for c in ds_columns if c.lower() + "_dsid" not in source_columns]
+        if missing:
+            raise ValueError(f"Missing dam provenance columns: {missing}")
+        if "original_point_dsid" not in source_columns:
+            raise ValueError("Missing dam geometry provenance column: original_point_dsid")
         call_scalar(
             conn,
             "SELECT cabd.publish_dam_updates(%s::regclass, %s, %s)",
             [staging_table, attr_columns, ds_columns],
         )
     elif feature == "fishways":
-        sql = "SELECT cabd.publish_fishway_updates(%s::regclass)"
-        call_scalar(conn, sql, [staging_table])
+        # Fishway attributes use the YAML-driven publisher, like dams.
+        # dam_id is a relationship; known_use/known_notuse are used separately
+        # for species mapping, not as ordinary live attributes.
+        cfg = load_config(feature)
+        column_types = cfg.get("column_types") or {}
+        live_columns = _get_live_columns(conn, _LIVE_TABLE["fishways"])
+        attr_columns, ds_columns = _derive_publish_columns(column_types, live_columns)
+        special_columns = {"dam_id", "known_use", "known_notuse"}
+        attr_columns = [c for c in attr_columns if c.lower() not in special_columns]
+        ds_columns = [c for c in ds_columns if c.lower() not in special_columns]
+
+        # Fishway provenance uses _ds, unlike dam provenance (_dsid).
+        source_columns = _get_live_columns(conn, "fishways.fishways_attribute_source")
+        missing = [c + "_ds" for c in ds_columns if c.lower() + "_ds" not in source_columns]
+        if missing:
+            raise ValueError(f"Missing fishway provenance columns: {missing}")
+        if "original_point_ds" not in source_columns:
+            raise ValueError("Missing fishway geometry provenance column: original_point_ds")
+
+        call_scalar(
+            conn,
+            "SELECT cabd.publish_fishway_updates(%s::regclass, %s, %s)",
+            [staging_table, attr_columns, ds_columns],
+        )
     elif feature == "waterfalls":
         sql = "SELECT cabd.publish_waterfall_updates(%s::regclass)"
         call_scalar(conn, sql, [staging_table])
@@ -116,5 +144,3 @@ def publish_feature(conn, feature: str, staging_table: str) -> None:
         raise ValueError(f"Unknown feature: {feature}")
 
 
-# TO DO: update SharePoint lists with sharepoint_status = 'complete' when all of this
-# is published so we don't re-ingest the updates

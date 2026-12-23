@@ -188,6 +188,10 @@ def stage_updates_csv_to_table(
             )
             cur.copy_expert(copy_sql, buffer)
 
+    # Treat literal NULL markers in CSV fields as database NULLs before any
+    # status handling, coded-value translation, or type casting.
+    _normalize_literal_nulls(conn, raw_table, raw_header)
+
     # Normalization (trim, lowercase, status cleanup, cabd_id generation, and the
     # province_territory_code spatial lookup) lives entirely in _normalize_raw_table.
     if normalize:
@@ -224,6 +228,17 @@ def stage_updates_csv_to_table(
     result["skipped_blank_rows"] = skipped_blank_rows
     result["dropped_sharepoint_status_rows"] = dropped_sharepoint_status_rows
     return result
+
+
+def _normalize_literal_nulls(conn, raw_table: str, columns: Iterable[str]) -> None:
+    """Convert case-insensitive, whitespace-padded 'NULL' text to SQL NULL."""
+    with conn.cursor() as cur:
+        for column in columns:
+            ident = quote_ident(column)
+            cur.execute(
+                f"UPDATE {raw_table} SET {ident} = NULL "
+                f"WHERE upper(btrim({ident})) = 'NULL'"
+            )
 
 
 def _translate_coded_values(conn, raw_table: str, coded_values: dict) -> None:
